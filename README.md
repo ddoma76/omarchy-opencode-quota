@@ -15,13 +15,13 @@ It **cannot** see usage from other devices/profiles, and it cannot know the real
 ## Install
 
 ```bash
-omarchy plugin add https://github.com/<you>/omarchy-opencode-quota.git --enable
+omarchy plugin add https://github.com/ddoma76/omarchy-opencode-quota.git --enable
 ```
 
 Or manually:
 
 ```bash
-git clone https://github.com/<you>/omarchy-opencode-quota.git ~/.config/omarchy/plugins/ddoma.opencode-quota
+git clone https://github.com/ddoma76/omarchy-opencode-quota.git ~/.config/omarchy/plugins/ddoma.opencode-quota
 omarchy-shell shell rescanPlugins
 omarchy plugin enable ddoma.opencode-quota --section right
 ```
