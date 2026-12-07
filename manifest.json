@@ -1,0 +1,21 @@
+{
+  "schemaVersion": 1,
+  "id": "ddoma.opencode-quota",
+  "name": "OpenCode Free Quota",
+  "version": "1.0.0",
+  "author": "ddoma",
+  "description": "Shows local OpenCode free-model usage for the current quota period (estimate, not official)",
+  "kinds": [
+    "bar-widget"
+  ],
+  "entryPoints": {
+    "barWidget": "BarWidget.qml"
+  },
+  "barWidget": {
+    "displayName": "OpenCode quota",
+    "description": "Local count of free OpenCode assistant steps since the last reset (not an official remaining-messages meter)",
+    "category": "System",
+    "allowMultiple": false,
+    "defaultSection": "right"
+  }
+}

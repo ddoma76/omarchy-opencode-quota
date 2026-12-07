@@ -1,0 +1,170 @@
+#!/usr/bin/env python3
+"""Show local OpenCode free-model usage for the current quota period.
+
+There is NO official free-tier remaining-messages counter. The OpenCode Console
+activity page does not show free-model requests, and the inference API only
+reveals the reset time when you actually hit the limit (429 FreeUsageLimitError
+with retry-after).
+
+This script reads this machine's local OpenCode database (~/.local/share/opencode)
+and counts successful assistant steps on free `opencode` provider models since the
+last known reset boundary. It is a local proxy, not an authoritative quota meter.
+
+Notes:
+- Counts assistant steps recorded locally. It cannot see usage from other devices,
+  other profiles, or requests not recorded in this DB.
+- The real free-tier limit is not published and may not be measured as "steps".
+- The reset boundary is learned from the last recorded limit hit. Before any hit
+  is recorded, it falls back to local midnight (a guess).
+- Set OC_FREE_CAP to show an approximate remaining count (e.g. OC_FREE_CAP=260).
+"""
+
+import json
+import os
+import sqlite3
+import sys
+import time
+
+DB = os.path.expanduser("~/.local/share/opencode/opencode.db")
+CAP_ENV = os.environ.get("OC_FREE_CAP")
+CAP = int(CAP_ENV) if CAP_ENV and CAP_ENV.isdigit() else None
+DAY = 86_400
+now = time.time()
+
+mode = "human"
+args = sys.argv[1:]
+if "--bar" in args:
+    mode = "bar"
+elif "--json" in args:
+    mode = "json"
+hold = "--hold" in args
+
+
+def fmt(t):
+    return time.strftime("%Y-%m-%d %H:%M", time.localtime(t))
+
+
+def humanize(seconds):
+    seconds = max(0, int(seconds))
+    return f"{seconds // 3600}h {seconds % 3600 // 60}m"
+
+
+try:
+    con = sqlite3.connect(f"file:{DB}?mode=ro", uri=True)
+    cur = con.cursor()
+
+    row = cur.execute(
+        """
+        select time_created / 1000.0,
+               json_extract(data, '$.error.retryAfterMs')
+        from session_message
+        where json_extract(data, '$.error.type') = 'provider.free-limit'
+        order by time_created desc
+        limit 1
+        """
+    ).fetchone()
+
+    if row and row[1]:
+        # The moment the last observed block cleared.
+        reset = row[0] + row[1] / 1000.0
+        learned = True
+    else:
+        lt = time.localtime(now)
+        reset = time.mktime((lt.tm_year, lt.tm_mon, lt.tm_mday, 0, 0, 0, 0, 0, -1))
+        learned = False
+
+    # Advance to the current period. The boundary is observed to be fixed daily.
+    while reset <= now:
+        reset += DAY
+    start = reset - DAY
+
+    used = cur.execute(
+        """
+        select count(*)
+        from session_message
+        where type = 'assistant'
+          and time_created >= ?
+          and time_created < ?
+          and json_extract(data, '$.model.providerID') = 'opencode'
+          and json_extract(data, '$.error.type') is null
+        """,
+        (int(start * 1000), int(now * 1000)),
+    ).fetchone()[0]
+except Exception as exc:  # keep the bar alive if the DB is unavailable
+    if mode == "bar":
+        print(json.dumps({"text": "OC ?", "tooltip": f"oc-free: {exc}"}))
+    elif mode == "json":
+        print(json.dumps({"error": str(exc)}))
+    else:
+        print(f"oc-free: {exc}", file=sys.stderr)
+    sys.exit(1)
+
+left = max(0, CAP - used) if CAP else None
+pct = min(100, round(used * 100 / CAP)) if CAP else None
+low = bool(CAP and used >= CAP * 0.9)
+warn = bool(CAP and used >= CAP * 0.75)
+state = "crit" if low else "warn" if warn else "ok"
+
+if mode == "bar":
+    # Show count; show "~left" only when a cap was explicitly provided.
+    label = f"~{left}" if left is not None else str(used)
+    text = f"\U000f06a9 {label}"
+    tip_lines = [
+        "OpenCode free models (local estimate, not official)",
+        f"Used this period: {used} assistant step(s) on this device" + (f" / ~{CAP} ({pct}%)" if CAP else ""),
+    ]
+    if left is not None:
+        tip_lines.append(f"Approx left: ~{left} (cap is assumed; set OC_FREE_CAP)")
+    else:
+        tip_lines.append("Remaining: unknown (free-tier cap is not published)")
+    tip_lines.append(f"Resets: {fmt(reset)} (in {humanize(reset - now)})")
+    if not learned:
+        tip_lines.append("Reset guessed as local midnight (no prior limit hit recorded).")
+    tip_lines.append("Console activity does not show free-model usage.")
+    payload = {"text": text, "tooltip": "\n".join(tip_lines)}
+    if low:
+        payload["class"] = "active"
+    print(json.dumps(payload, ensure_ascii=False))
+elif mode == "json":
+    print(
+        json.dumps(
+            {
+                "used": used,
+                "cap": CAP,
+                "left": left,
+                "percent": pct,
+                "state": state,
+                "period_start": int(start),
+                "resets_at": int(reset),
+                "learned": learned,
+                "authoritative": False,
+            }
+        )
+    )
+else:
+    print("OpenCode free-model usage (local estimate, not official)")
+    if CAP:
+        print(f"  used   : {used} / ~{CAP}  ({pct}%)  (cap assumed)")
+        print(f"  left   : ~{left}")
+    else:
+        print(f"  used   : {used} assistant step(s) on this device")
+        print("  left   : unknown (free-tier cap is not published)")
+    print(f"  since  : {fmt(start)}")
+    print(f"  resets : {fmt(reset)} (in {humanize(reset - now)})" + ("  [from last limit hit]" if learned else "  [guessed: local midnight]"))
+    if not learned:
+        print("  note   : no limit hit recorded yet; reset boundary is a guess")
+    if low:
+        print(f"  WARNING: about to run out (~{left} left, assumed cap)")
+    elif warn:
+        print(f"  warning: getting close (~{left} left, assumed cap)")
+    print()
+    print("Not authoritative: Console activity does not show free-model usage, and")
+    print("there is no official remaining-count API. This counts local assistant steps")
+    print("only; it can miss other devices and the real limit may not be step-based.")
+    print("Tip: set OC_FREE_CAP=<n> to show an approximate remaining count.")
+
+if hold:
+    try:
+        input("\nPress Enter to close. ")
+    except EOFError:
+        pass
